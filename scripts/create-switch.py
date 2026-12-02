@@ -9,8 +9,9 @@ from dcim.models import Cable, CableTermination, Device, DeviceType, Location, D
     VirtualChassis
 from dcim.choices import InterfaceModeChoices, InterfaceTypeChoices
 
-from ipam.models import VLANGroup, VLAN, Role, Prefix, IPAddress, VRF
-from ipam.choices import PrefixStatusChoices
+from ipam.models import VLANGroup, VLAN, Role, Prefix, IPAddress, IPRange, VRF
+from ipam.choices import PrefixStatusChoices, IPRangeStatusChoices
+from netaddr import IPNetwork
 
 from extras.models import ConfigTemplate
 
@@ -208,6 +209,7 @@ class CreateSwitch(Script):
             vlan = self.create_vlan(switch)
             v4_prefix, v6_prefix = self.allocate_prefixes(vlan)
             self.set_traffic_vlan(switch, vlan)
+            v4_dhcp_range, v6_dhcp_range = self.create_dhcp_range(v4_prefix, v6_prefix)
 
         self.connect_switch(switch, uplink_type, destination_device_a, destination_device_b, destination_interfaces,
                             vlan)
@@ -218,6 +220,8 @@ class CreateSwitch(Script):
             self.log_success(f"🔗 v6 Prefix:  <a href=\"{v6_prefix.get_absolute_url()}\">{v6_prefix}</a>")
             self.log_success(f"🔗 v4 Prefix:  <a href=\"{v4_prefix.get_absolute_url()}\">{v4_prefix}</a>")
             self.log_success(f"🔗 VLAN:       <a href=\"{vlan.get_absolute_url()}\">{vlan}</a>")
+            self.log_success(f"🔗 v4 DHCP Range: <a href=\"{v4_dhcp_range.get_absolute_url()}\">{v4_dhcp_range}</a>")
+            self.log_success(f"🔗 v6 DHCP Range: <a href=\"{v6_dhcp_range.get_absolute_url()}\">{v6_dhcp_range}</a>")
 
         if data['trigger_awx_playbook'] and AWX_URL and AWX_TEMPLATE_ID and AWX_TOKEN:
             try:
@@ -495,6 +499,32 @@ class CreateSwitch(Script):
         self.log_debug(
             f"Created destination LAG <a href=\"{destination_lag.get_absolute_url()}\">{destination_lag}</a>")
         return destination_lag
+
+    def create_dhcp_range(self, v4_prefix, v6_prefix):
+        v4_network = IPNetwork(str(v4_prefix.prefix))
+        v4_range_start = IPNetwork(f"{v4_network[1]}/{v4_network.prefixlen}")   # first host
+        v4_range_end = IPNetwork(f"{v4_network[-2]}/{v4_network.prefixlen}")    # last host (before broadcast)
+
+        v6_network = IPNetwork(str(v6_prefix.prefix))
+        v6_range_start = IPNetwork(f"{v6_network[1]}/{v6_network.prefixlen}")   # first host
+        v6_range_end = IPNetwork(f"{v6_network[-2]}/{v6_network.prefixlen}")    # last host (before broadcast)
+
+        v4_dhcp_range = IPRange.objects.create(
+            start_address=v4_range_start,
+            end_address=v4_range_end,
+            status=IPRangeStatusChoices.STATUS_ACTIVE,
+            vrf=v4_prefix.vrf,
+        )
+        v6_dhcp_range = IPRange.objects.create(
+            start_address=v6_range_start,
+            end_address=v6_range_end,
+            status=IPRangeStatusChoices.STATUS_ACTIVE,
+            vrf=v6_prefix.vrf,
+        )
+
+        self.log_info(f"DHCP range for IPv4: {v4_range_start} - {v4_range_end}")
+        self.log_info(f"DHCP range for IPv6: {v6_range_start} - {v6_range_end}")
+        return v4_dhcp_range, v6_dhcp_range
 
     def test_dependencies(self):
         all_ok = True
