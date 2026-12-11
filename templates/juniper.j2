@@ -1,4 +1,9 @@
+{# Default Access Switch config for The Gathering #}
+
+{# Base config for all Juniper switches #}
 {% include 'templates/juniper-global.j2' %}
+
+{# Virtual Chassis #}
 
 {% set interfaces = [] %}
 {% if device.virtual_chassis %}
@@ -11,7 +16,7 @@
     {% set interfaces = device.interfaces.filter() %}
 {% endif %}
 
-{# Acces ports #}
+{# Acces ports interface range #}
 
 {% set edge_interfaces = [] %}
 {% for interface in interfaces %}
@@ -29,6 +34,7 @@ interfaces {
 {% endfor %}
     }
 {% endif %}
+}
 
 {# Mgmt Vlan #}
 
@@ -78,7 +84,7 @@ interfaces{
                 active;
             }
         }
-{% if interface.mode == "access" %}
+{% if interface.mode == "access" %} {# Support for both Access and Trunk ports on LAG #}
         unit 0 {
             family ethernet-switching {
                 port-mode access;
@@ -89,7 +95,6 @@ interfaces{
 {% endif %}
             }
         }
-
 {% elif interface.mode == "tagged" or interface.mode == "tagged-all" %}
         unit 0 {
             family ethernet-switching {
@@ -98,7 +103,7 @@ interfaces{
 {% if interface.mode == "tagged-all" %}
                     members all;
 {% else %}
-{% set names = interface.tagged_vlans.all() | map(attribute="name") | list %}
+{% set names = interface.tagged_vlans.all() | map(attribute="name") | list %} {# Lists all Vlans, both tagged and untagged #}
 {% if interface.untagged_vlan and interface.untagged_vlan.name not in names %}
 {% set names = names + [interface.untagged_vlan.name] %}
 {% endif %}
@@ -122,12 +127,10 @@ interfaces{
 interfaces{
 {% for interface in interfaces if interface.type not in ["virtual", "lag"] %}
     {{ interface.name }} {
-
 {% if interface.description %}
         description "{{ interface.description }}";
 {% endif %}
-
-{% if interface.mode == "access" %}
+{% if interface.mode == "access" %} {# Normal Access ports #}
         unit 0 {
             family ethernet-switching {
                 port-mode access;
@@ -137,19 +140,18 @@ interfaces{
             }
         }
 {% endif %}
-
-{% if interface.lag %}
+{% if interface.lag %} {# Ports that are part of a LAG #}
         ether-options {
             802.3ad {{ interface.lag.name }};
         }
 {% endif %}
-
     }
 {% endfor %}
 }
 
 {# VLANs#}
 
+{# List all Vlans #}
 {% set vlans = [] %}
 {% for interface in interfaces %}
     {% for vlan in interface.tagged_vlans.all() %}
@@ -162,11 +164,12 @@ interfaces{
     {% endif %}
 {% endfor %}
 
+{# Create the Vlans #}
 vlans {
 {% for vlan in vlans %}
     {{ vlan.name }} {
         vlan-id {{ vlan.vid }};
-    {% if vlan.name == "juniper-mgmt" %}
+    {% if vlan.name == "juniper-mgmt" %} {# Maybe use a tag for this in Netbox? #}
         l3-interface vlan.{{ vlan.vid }};
     {% endif %}
     }
@@ -214,7 +217,7 @@ ethernet-switching-options {
        interface edge-ports {
             no-dhcp-trusted;
         }
-    {% for vlan in vlans if not vlan.name == "juniper-mgmt" %} {# TOOD maybe also ignore wifi vlans #}
+    {% for vlan in vlans if not vlan.name == "juniper-mgmt" %} {# TODO maybe also ignore wifi vlans, netbox tag? #}
         vlan {{ vlan.name }} {
             arp-inspection;
             examine-dhcp;
