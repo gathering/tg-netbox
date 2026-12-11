@@ -229,20 +229,12 @@ poe {
 routing-options {
     rib inet.0 {
         static {
-{% if "d1-ring" in device.name %}
-            route 0.0.0.0/0 next-hop 185.110.148.12;
-{% else %}
-            route 0.0.0.0/0 next-hop 185.110.149.1;
-{% endif %}
+            route 0.0.0.0/0 next-hop {{ device.primary_ip4.address.network + 1 }};
         }
     }
     rib inet6.0 {
         static {
-{% if "d1-ring" in device.name %}
-            route ::/0 next-hop 2a06:5841:f:106::1;
-{% else %}
-            route ::/0 next-hop 2a06:5841:f:0::1;
-{% endif %}
+            route ::/0 next-hop {{ device.primary_ip6.address.network + 1 }};
         }
     }
     nonstop-routing;
