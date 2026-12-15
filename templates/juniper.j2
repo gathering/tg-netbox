@@ -1,4 +1,9 @@
+{# Default Access Switch config for The Gathering #}
+
+{# Base config for all Juniper switches #}
 {% include 'templates/juniper-global.j2' %}
+
+{# Virtual Chassis #}
 
 {% set interfaces = [] %}
 {% if device.virtual_chassis %}
@@ -11,9 +16,11 @@
     {% set interfaces = device.interfaces.filter() %}
 {% endif %}
 
+{# Acces ports interface range #}
+
 {% set edge_interfaces = [] %}
-{% for interface in interfaces if interface.type not in ["virtual", "lag"] %}
-    {% if interface.mode == "access" %}
+{% for interface in interfaces %}
+    {% if interface.type not in ["virtual", "lag"] and interface.mode == "access" %}
         {% do edge_interfaces.append(interface) %}
     {% endif %}
 {% endfor %}
@@ -22,125 +29,154 @@ interfaces {
 {% if edge_interfaces | length > 0  %}
     interface-range edge-ports {
         description "edge-ports";
-    {% for interface in edge_interfaces %}
+{% for interface in edge_interfaces %}
         member {{ interface.name }};
-    {% endfor %}
+{% endfor %}
     }
 {% endif %}
-{% for interface in interfaces %}
-    {% if interface.type in ["virtual"] %}
-    {% set interface_name_parts =  interface.name.split(".") %}
-    {{ interface_name_parts[0] }} {
-        unit {{ interface_name_parts[1] }} {
-        {% if interface.description %}
-            description "{{ interface.description }}";
-        {% endif %}
-        {% if interface.count_ipaddresses > 0 %}
-            {% for ip in interface.ip_addresses.all() %}
-                {% if ip.family == 4 %}
-            family inet {
+}
+
+{# Mgmt Vlan #}
+
+{% macro family(name, filter, ips) %}
+            family {{ name }} {
                 filter {
-                    input mgmt-v4;
+                    input {{ filter }};
                 }
-                {% elif ip.family == 6 %}
-            family inet6 {
-                filter {
-                    input mgmt-v6;
-                }
-                {% endif %}
+{% for ip in ips %}
                 address {{ ip.address }};
+{% endfor %}
             }
-            {% endfor %}
-        {% endif %}
+{%- endmacro %}
+
+interfaces {
+{% for interface in interfaces if interface.type == "virtual" %}
+{% set name, unit = interface.name.split(".") %}
+{% set ips = interface.ip_addresses.all() %}
+{% set v4 = ips | selectattr("address.version", "eq", 4) | list %}
+{% set v6 = ips | selectattr("address.version", "eq", 6) | list %}
+    {{ name }} {
+        unit {{ unit }} {
+{% if interface.description %}
+            description "{{ interface.description }}";
+{% endif %}
+{% if v4 %}
+{{ family("inet", "mgmt-v4", v4) }}
+{% endif %}
+{% if v6 %}
+{{ family("inet6", "mgmt-v6", v6) }}
+{% endif %}
         }
     }
-    {% elif interface.type in ["1000base-t", "lag", "10gbase-x-sfpp"] %}
+{% endfor %}
+}
+
+{# LAG interfaces #}
+
+interfaces{
+{% for interface in interfaces if interface.type == "lag" %}
     {{ interface.name }} {
-    {% if interface.description %}
+{% if interface.description %}
         description "{{ interface.description }}";
-    {% endif %}
-    {% if interface.type == "lag" %}
+{% endif %}
         aggregated-ether-options {
             lacp {
                 active;
             }
         }
-    {% endif %}
-    {% if interface.lag and 'fap-interface' in interface.tags.slugs() and interface.connected_endpoints[0].device.status == "active" %}
-        ether-options {
-            802.3ad {{ interface.lag.name }};
-        }
-        inactive: unit 0 {
-            family ethernet-switching {
-                port-mode access;
-                vlan {
-                    members juniper-mgmt;
-                }
-            }
-        }
-    {% elif interface.lag and 'fap-interface' in interface.tags.slugs() and interface.connected_endpoints[0].device.status == "staged" %}
-        inactive: ether-options {
-            802.3ad {{ interface.lag.name }};
-        }
+{% if interface.mode == "access" %} {# Support for both Access and Trunk ports on LAG #}
         unit 0 {
             family ethernet-switching {
                 port-mode access;
+{% if interface.untagged_vlan %}
                 vlan {
-                    members juniper-mgmt;
+                    members {{ interface.untagged_vlan.name | replace(" ", "-") }};
                 }
+{% endif %}
             }
         }
-    {% elif interface.lag %}
-        ether-options {
-            802.3ad {{ interface.lag.name }};
-        }
-    {% else %}
+{% elif interface.mode == "tagged" or interface.mode == "tagged-all" %}
         unit 0 {
-        {% if interface.count_ipaddresses > 0 %}
-            {% for ip in interface.ip_addresses.all() %}
-                {% if ip.family == 4 %}
-            family inet {
-                filter {
-                    input mgmt-v4;
+            family ethernet-switching {
+                port-mode trunk;
+                vlan {
+{% if interface.mode == "tagged-all" %}
+                    members all;
+{% else %}
+{% set names = interface.tagged_vlans.all() | map(attribute="name") | list %} {# Lists all Vlans, both tagged and untagged #}
+{% if interface.untagged_vlan and interface.untagged_vlan.name not in names %}
+{% set names = names + [interface.untagged_vlan.name] %}
+{% endif %}
+{% if names %}
+                    members [ {{ names | map("replace", " ", "-") | join(" ") }} ];
+{% endif %}   
+{% endif %}
                 }
-                {% elif ip.family == 6 %}
-            family inet6 {
-                filter {
-                    input mgmt-v6;
-                }
-                {% endif %}
-                address {{ ip.address }};
+{% if interface.untagged_vlan %}
+                native-vlan-id {{ interface.untagged_vlan.vid }};
+{% endif %}
             }
-            {% endfor %}
-        {% elif interface.mode == "access" %}
+        }
+{% endif %}
+    }
+{% endfor %}
+}
+
+{# Physical ports #}
+
+interfaces{
+{% for interface in interfaces if interface.type not in ["virtual", "lag"] %}
+    {{ interface.name }} {
+{% if interface.description %}
+        description "{{ interface.description }}";
+{% endif %}
+{% if interface.mode == "access" %} {# Normal Access ports #}
+        unit 0 {
             family ethernet-switching {
                 port-mode access;
                 vlan {
                     members {{ interface.untagged_vlan.name }};
                 }
             }
-        {% elif interface.mode == "tagged" or interface.mode == "tagged-all" %}
-            family ethernet-switching {
-                port-mode trunk;
-                vlan {
-            {% if interface.mode == "tagged-all" %}
-                    members all;
-            {% else %}
-                    members [ {% for vlan in interface.tagged_vlans.all() %}{{ vlan.name }} {% endfor -%} ];
-            {% endif %}
-                }
-                {% if interface.untagged_vlan %}
-                native-vlan-id {{ interface.untagged_vlan.vid }};
-                {% endif %}
-            }
-        {% endif %}
         }
-    {% endif %}
+{% endif %}
+{% if interface.lag %} {# Ports that are part of a LAG #}
+        ether-options {
+            802.3ad {{ interface.lag.name }};
+        }
+{% endif %}
     }
-    {% else %}
-    {% endif %}
 {% endfor %}
 }
+
+{# VLANs#}
+
+{# List all Vlans #}
+{% set vlans = [] %}
+{% for interface in interfaces %}
+    {% for vlan in interface.tagged_vlans.all() %}
+        {% if vlan not in vlans %}
+            {% do vlans.append(vlan) %}
+        {% endif %}
+    {% endfor %}
+    {% if interface.untagged_vlan and (interface.untagged_vlan not in vlans) %}
+        {% do vlans.append(interface.untagged_vlan) %}
+    {% endif %}
+{% endfor %}
+
+{# Create the Vlans #}
+vlans {
+{% for vlan in vlans %}
+    {{ vlan.name }} {
+        vlan-id {{ vlan.vid }};
+    {% if vlan.name == "juniper-mgmt" %} {# Maybe use a tag for this in Netbox? #}
+        l3-interface vlan.{{ vlan.vid }};
+    {% endif %}
+    }
+{% endfor %}
+}
+
+{# Security and general config #}
 
 ethernet-switching-options {
     secure-access-port {
@@ -153,34 +189,35 @@ ethernet-switching-options {
             }
         }
     }
+    port-error-disable {
+        /* 30 minutes in seconds */
+        disable-timeout 1800;
+    }
 }
 
-{% set vlans = [] %}
-{% for interface in interfaces %}
-    {% for vlan in interface.tagged_vlans.all() %}
-        {% if vlan not in vlans %}
-            {% do vlans.append(vlan) %}
-        {% endif %}
-    {% endfor %}
-    {% if interface.untagged_vlan and interface.untagged_vlan not in vlans %}
-        {% do vlans.append(interface.untagged_vlan) %}
+ethernet-switching-options {
+    storm-control {
+    {% if device.role.slug == "access-switch" %}
+        action-shutdown;
+        interface edge-ports {
+            bandwidth 20000;
+            multicast;
+        }
+    {% else %}
+        {% for interface in interfaces if interface.type == "lag" and interface.name != "ae0" %}
+        interface {{ interface }}.0;
+        {% endfor %}
     {% endif %}
-{% endfor %}
+    }
+}
+
+{% if device.role.slug == "access-switch" %}
 ethernet-switching-options {
     secure-access-port {
-        vlan juniper-mgmt  {
-            dhcp-option82 {
-                circuit-id {
-                    prefix hostname;
-                    use-vlan-id;
-                }
-            }
-        }
-{% if device.role.slug == "access-switch" %}
-        interface edge-ports {
+       interface edge-ports {
             no-dhcp-trusted;
         }
-    {% for vlan in vlans if not vlan.name == "juniper-mgmt" %} {# TOOD maybe also ignore wifi vlans #}
+    {% for vlan in vlans if not vlan.name == "juniper-mgmt" %} {# TODO maybe also ignore wifi vlans, netbox tag? #}
         vlan {{ vlan.name }} {
             arp-inspection;
             examine-dhcp;
@@ -203,38 +240,14 @@ ethernet-switching-options {
         ipv6-source-guard-sessions {
             max-number 128;
         }
-    {% endif %}
-    }
-    port-error-disable {
-        /* 30 minutes in seconds */
-        disable-timeout 1800;
-    }
-    storm-control {
-    {% if device.role.slug == "access-switch" %}
-        action-shutdown;
-        interface edge-ports {
-            bandwidth 20000;
-            multicast;
-        }
-    {% else %}
-        {% for interface in interfaces if interface.type == "lag" and interface.name != "ae0" %}
-        interface {{ interface }}.0;
-        {% endfor %}
-    {% endif %}
     }
 }
-vlans {
-{% for vlan in vlans %}
-    {{ vlan.name }} {
-        vlan-id {{ vlan.vid }};
-    {% if vlan.name == "juniper-mgmt" %}
-        l3-interface vlan.{{ vlan.vid }};
-    {% endif %}
-    }
-{% endfor %}
-}
+{% endif %}
 
-{% if device.role.slug == "utskutt-distro" %}
+{# Utskutt distro #}
+{# Trengs dette fortsatt? #}
+
+{% if device.role.slug == "utskutt-distro" %} 
 event-options {
     {% for interface in interfaces if interface.type == "lag" and interface.name != "ae0" %}
         {% set fap_interface = dcim.Interface.objects.filter(lag_id=interface.id) %}
